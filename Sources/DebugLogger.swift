@@ -78,7 +78,7 @@ class DebugLogger {
     }
     
     func getRecentLogs() -> String {
-        return logBuffer.joined(separator: "\n")
+        logBuffer.joined(separator: "\n")
     }
     
     func clearLogs() {

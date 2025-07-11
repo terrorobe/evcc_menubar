@@ -74,83 +74,82 @@ class StatusBarController: NSObject, ObservableObject {
         menu.removeAllItems()
         
         if let state = apiClient.evccState?.result {
-            // Energy flow header with bold style
-            let headerItem = NSMenuItem(title: "Energy Flow", action: nil, keyEquivalent: "")
-            headerItem.attributedTitle = NSAttributedString(
-                string: "Energy Flow",
-                attributes: [
-                    .font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize),
-                    .foregroundColor: NSColor.controlTextColor
-                ]
-            )
-            menu.addItem(headerItem)
-            menu.addItem(NSMenuItem.separator())
-            
-            // Detailed view - use attributed strings with tab stops for proper alignment
-            if let pvPower = state.pvPower {
-                let item = NSMenuItem(title: "", action: #selector(doNothing), keyEquivalent: "")
-                item.attributedTitle = createAlignedString(label: "☀️ Production:", value: formatPowerValue(pvPower))
-                item.target = self
-                menu.addItem(item)
-            }
-            
-            if let homePower = state.homePower {
-                let item = NSMenuItem(title: "", action: #selector(doNothing), keyEquivalent: "")
-                item.attributedTitle = createAlignedString(label: "🏠 House:", value: formatPowerValue(homePower))
-                item.target = self
-                menu.addItem(item)
-            }
-            
-            let loadpointPower = state.loadpoints?.compactMap { $0.chargePower }.reduce(0, +) ?? 0
-            let loadpointItem = NSMenuItem(title: "", action: #selector(doNothing), keyEquivalent: "")
-            loadpointItem.attributedTitle = createAlignedString(label: "🚗 Loadpoints:", value: formatPowerValue(loadpointPower))
-            loadpointItem.target = self
-            menu.addItem(loadpointItem)
-            
-            if let gridPower = state.effectiveGridPower {
-                let item = NSMenuItem(title: "", action: #selector(doNothing), keyEquivalent: "")
-                item.attributedTitle = createAlignedString(label: "🔌 Grid:", value: formatPowerValue(gridPower))
-                item.target = self
-                menu.addItem(item)
-            }
-            
-            if let batteryPower = state.batteryPower {
-                let powerKW = abs(batteryPower) / 1000
-                let arrow: String
-                let batteryLabel: String
-                
-                if powerKW < 0.05 { // Less than 50W, consider it idle
-                    arrow = ""
-                    batteryLabel = "🔋 Battery:"
-                } else if batteryPower > 0 {
-                    arrow = " ⬇️"
-                    batteryLabel = "🔋 Discharge:\(arrow)"
-                } else {
-                    arrow = " ⬆️"
-                    batteryLabel = "🔋 Charge:\(arrow)"
-                }
-                
-                let item = NSMenuItem(title: "", action: #selector(doNothing), keyEquivalent: "")
-                item.attributedTitle = createAlignedString(label: batteryLabel, value: formatPowerValue(abs(batteryPower)))
-                item.target = self
-                menu.addItem(item)
-            }
-            
-            menu.addItem(NSMenuItem.separator())
-            
-            if let batterySoc = state.batterySoc {
-                let item = NSMenuItem(title: "", action: #selector(doNothing), keyEquivalent: "")
-                item.attributedTitle = createAlignedString(label: "🔋 Battery SoC:", value: String(format: "%.0f%%", batterySoc))
-                item.target = self
-                menu.addItem(item)
-            }
+            addEnergyFlowHeader(to: menu)
+            addEnergyFlowItems(state: state, to: menu)
+            addBatteryStatus(state: state, to: menu)
         } else if let error = apiClient.error {
             menu.addItem(NSMenuItem(title: "Error: \(error.localizedDescription)", action: nil, keyEquivalent: ""))
         } else if apiClient.isLoading {
             menu.addItem(NSMenuItem(title: "Loading...", action: nil, keyEquivalent: ""))
         }
         
+        addStandardMenuItems(to: menu)
+    }
+    
+    private func addEnergyFlowHeader(to menu: NSMenu) {
+        let headerItem = NSMenuItem(title: "Energy Flow", action: nil, keyEquivalent: "")
+        headerItem.attributedTitle = NSAttributedString(
+            string: "Energy Flow",
+            attributes: [
+                .font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize),
+                .foregroundColor: NSColor.controlTextColor
+            ]
+        )
+        menu.addItem(headerItem)
+        menu.addItem(NSMenuItem.separator())
+    }
+    
+    private func addEnergyFlowItems(state: EVCCState.Result, to menu: NSMenu) {
+        if let pvPower = state.pvPower {
+            addMenuItem(to: menu, label: "☀️ Production:", value: formatPowerValue(pvPower))
+        }
         
+        if let homePower = state.homePower {
+            addMenuItem(to: menu, label: "🏠 House:", value: formatPowerValue(homePower))
+        }
+        
+        let loadpointPower = state.loadpoints?.compactMap { $0.chargePower }.reduce(0, +) ?? 0
+        addMenuItem(to: menu, label: "🚗 Loadpoints:", value: formatPowerValue(loadpointPower))
+        
+        if let gridPower = state.effectiveGridPower {
+            addMenuItem(to: menu, label: "🔌 Grid:", value: formatPowerValue(gridPower))
+        }
+        
+        if let batteryPower = state.batteryPower {
+            addBatteryPowerItem(batteryPower: batteryPower, to: menu)
+        }
+    }
+    
+    private func addBatteryPowerItem(batteryPower: Double, to menu: NSMenu) {
+        let powerKW = abs(batteryPower) / 1000
+        let batteryLabel: String
+        
+        if powerKW < 0.05 {
+            batteryLabel = "🔋 Battery:"
+        } else if batteryPower > 0 {
+            batteryLabel = "🔋 Discharge: ⬇️"
+        } else {
+            batteryLabel = "🔋 Charge: ⬆️"
+        }
+        
+        addMenuItem(to: menu, label: batteryLabel, value: formatPowerValue(abs(batteryPower)))
+    }
+    
+    private func addBatteryStatus(state: EVCCState.Result, to menu: NSMenu) {
+        if let batterySoc = state.batterySoc {
+            menu.addItem(NSMenuItem.separator())
+            addMenuItem(to: menu, label: "🔋 Battery SoC:", value: String(format: "%.0f%%", batterySoc))
+        }
+    }
+    
+    private func addMenuItem(to menu: NSMenu, label: String, value: String) {
+        let item = NSMenuItem(title: "", action: #selector(doNothing), keyEquivalent: "")
+        item.attributedTitle = createAlignedString(label: label, value: value)
+        item.target = self
+        menu.addItem(item)
+    }
+    
+    private func addStandardMenuItems(to menu: NSMenu) {
         menu.addItem(NSMenuItem.separator())
         
         let preferencesItem = NSMenuItem(title: "Preferences...", action: #selector(showPreferences), keyEquivalent: ",")
@@ -169,89 +168,103 @@ class StatusBarController: NSObject, ObservableObject {
         debugLog("updateDisplay called - has state: \(apiClient.evccState?.result != nil), isLoading: \(apiClient.isLoading)")
         
         guard let state = apiClient.evccState?.result else {
-            // Show different indicators for different states
-            if apiClient.isLoading && apiClient.evccState == nil {
-                let hostname = preferences.hostname
-                let hasManualHostname = !hostname.isEmpty
-                
-                if !hasManualHostname && !apiClient.hasDiscoveredEndpoint {
-                    startLoadingAnimation(type: .discovery)
-                } else {
- 
-                    startLoadingAnimation(type: .connecting)
-                }
-            } else {
-                stopLoadingAnimation()
-                if apiClient.error != nil {
-                    statusItem?.button?.title = "EVCC ⚠️"
-                } else {
-                    statusItem?.button?.title = "EVCC ..."
-                }
-            }
+            handleNoStateDisplay()
             updateMenu()
             return
         }
         
-        var components: [String] = []
-        
-        // PV Power
-        if preferences.showPV, let pvPower = state.pvPower {
-            let value = pvPower / 1000
-            if !preferences.hideZeroValues || value > 0.05 {
-                components.append(formatValue("☀️", value))
-            }
-        }
-        
-        // Battery
-        if preferences.showBattery {
-            if let batterySoc = state.batterySoc, let batteryPower = state.batteryPower {
-                let power = abs(batteryPower / 1000)
-                // Show battery if SOC > 0 OR if there's significant power flow (charging/discharging)
-                if batterySoc > 0 || abs(batteryPower) > 50 {
-                    let arrow = abs(batteryPower) > 50 ? (batteryPower < 0 ? "↑" : "↓") : ""
-                    if !preferences.hideZeroValues || power > 0.05 {
-                        components.append("🔋\(arrow)\(Int(batterySoc))%/\(formatNumber(power))")
-                    } else {
-                        components.append("🔋\(Int(batterySoc))%")
-                    }
-                }
-            }
-        }
-        
-        // House consumption
-        if preferences.showHome, let homePower = state.homePower {
-            let value = homePower / 1000
-            if !preferences.hideZeroValues || value > 0.05 {
-                components.append(formatValue("🏠", value))
-            }
-        }
-        
-        // Loadpoints
-        if preferences.showLoadpoints {
-            let loadpointPower = state.loadpoints?.compactMap { $0.chargePower }.reduce(0, +) ?? 0
-            let value = loadpointPower / 1000
-            if !preferences.hideZeroValues || value > 0.05 {
-                components.append(formatValue("🚗", value))
-            }
-        }
-        
-        // Grid
-        if preferences.showGrid, let gridPower = state.effectiveGridPower {
-            let value = gridPower / 1000
-            if !preferences.hideZeroValues || abs(value) > 0.05 {
-                components.append(formatValue("🔌", value))
-            }
-        }
-        
+        let displayText = buildDisplayText(from: state)
         stopLoadingAnimation()
-        let displayText = components.joined(separator: " ")
         debugLog("Updating display with: \(displayText.isEmpty ? "[empty]" : displayText)")
         statusItem?.button?.title = displayText
         updateMenu()
     }
     
+    private func handleNoStateDisplay() {
+        if apiClient.isLoading && apiClient.evccState == nil {
+            let hasManualHostname = !preferences.hostname.isEmpty
+            let loadingType: LoadingType = (!hasManualHostname && !apiClient.hasDiscoveredEndpoint) ? .discovery : .connecting
+            startLoadingAnimation(type: loadingType)
+        } else {
+            stopLoadingAnimation()
+            statusItem?.button?.title = apiClient.error != nil ? "EVCC ⚠️" : "EVCC ..."
+        }
+    }
+    
+    private func buildDisplayText(from state: EVCCState.Result) -> String {
+        var components: [String] = []
+        
+        // PV Power
+        if let pvComponent = buildPVComponent(state: state) {
+            components.append(pvComponent)
+        }
+        
+        // Battery
+        if let batteryComponent = buildBatteryComponent(state: state) {
+            components.append(batteryComponent)
+        }
+        
+        // House consumption
+        if let homeComponent = buildHomeComponent(state: state) {
+            components.append(homeComponent)
+        }
+        
+        // Loadpoints
+        if let loadpointComponent = buildLoadpointComponent(state: state) {
+            components.append(loadpointComponent)
+        }
+        
+        // Grid
+        if let gridComponent = buildGridComponent(state: state) {
+            components.append(gridComponent)
+        }
+        
+        return components.joined(separator: " ")
+    }
+    
+    private func buildPVComponent(state: EVCCState.Result) -> String? {
+        guard preferences.showPV, let pvPower = state.pvPower else { return nil }
+        let value = pvPower / 1000
+        return (!preferences.hideZeroValues || value > 0.05) ? formatValue("☀️", value) : nil
+    }
+    
+    private func buildBatteryComponent(state: EVCCState.Result) -> String? {
+        guard preferences.showBattery,
+              let batterySoc = state.batterySoc,
+              let batteryPower = state.batteryPower else { return nil }
+        
+        let power = abs(batteryPower / 1000)
+        guard batterySoc > 0 || abs(batteryPower) > 50 else { return nil }
+        
+        let arrow = abs(batteryPower) > 50 ? (batteryPower < 0 ? "↑" : "↓") : ""
+        if !preferences.hideZeroValues || power > 0.05 {
+            return "🔋\(arrow)\(Int(batterySoc))%/\(formatNumber(power))"
+        } else {
+            return "🔋\(Int(batterySoc))%"
+        }
+    }
+    
+    private func buildHomeComponent(state: EVCCState.Result) -> String? {
+        guard preferences.showHome, let homePower = state.homePower else { return nil }
+        let value = homePower / 1000
+        return (!preferences.hideZeroValues || value > 0.05) ? formatValue("🏠", value) : nil
+    }
+    
+    private func buildLoadpointComponent(state: EVCCState.Result) -> String? {
+        guard preferences.showLoadpoints else { return nil }
+        let loadpointPower = state.loadpoints?.compactMap { $0.chargePower }.reduce(0, +) ?? 0
+        let value = loadpointPower / 1000
+        return (!preferences.hideZeroValues || value > 0.05) ? formatValue("🚗", value) : nil
+    }
+    
+    private func buildGridComponent(state: EVCCState.Result) -> String? {
+        guard preferences.showGrid, let gridPower = state.effectiveGridPower else { return nil }
+        let value = gridPower / 1000
+        return (!preferences.hideZeroValues || abs(value) > 0.05) ? formatValue("🔌", value) : nil
+    }
+    
     private func formatValue(_ emoji: String, _ value: Double) -> String {
-        return "\(emoji)\(formatNumber(value))"
+        "\(emoji)\(formatNumber(value))"
     }
     
     private func formatNumber(_ value: Double) -> String {
@@ -268,7 +281,9 @@ class StatusBarController: NSObject, ObservableObject {
     }
     
     @objc func refresh() {
-        apiClient.fetchData()
+        Task {
+            await apiClient.fetchData()
+        }
     }
     
     @objc func doNothing() {

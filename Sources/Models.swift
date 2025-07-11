@@ -20,15 +20,15 @@ struct EVCCState: Codable {
         
         enum CodingKeys: String, CodingKey {
             case battery, batterySoc, batteryPower, gridPower, homePower, pvPower, loadpoints
-            case gridCurrentPower = "gridCurrentPower"
-            case grid = "grid"
-            case gridExport = "gridExport"
-            case gridImport = "gridImport"
+            case gridCurrentPower
+            case grid
+            case gridExport
+            case gridImport
         }
         
         // Computed property to get grid power from any available field
         var effectiveGridPower: Double? {
-            return gridPower ?? gridCurrentPower ?? grid?.power ?? (gridExport != nil ? gridExport : gridImport)
+            gridPower ?? gridCurrentPower ?? grid?.power ?? (gridExport != nil ? gridExport : gridImport)
         }
     }
     

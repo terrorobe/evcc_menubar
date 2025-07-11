@@ -1,5 +1,6 @@
 import Foundation
 import Cocoa
+import Combine
 import os
 
 class EVCCAPIClient: ObservableObject {
@@ -8,12 +9,13 @@ class EVCCAPIClient: ObservableObject {
     @Published var error: Error?
     @Published var hasDiscoveredEndpoint = false
     
-    private var timer: Timer?
     private var preferences = UserPreferences.shared
     private var discovery = EVCCDiscovery()
     private var autoDiscoveredEndpoint: String?
-    private var currentDataTask: URLSessionDataTask?
     private var isSystemSleeping = false
+    
+    private var pollingTask: Task<Void, Never>?
+    private var cancellables = Set<AnyCancellable>()
     
     init() {
         debugLog("EVCCAPIClient init")
@@ -22,35 +24,43 @@ class EVCCAPIClient: ObservableObject {
     }
     
     func startPolling() {
-        debugLog("startPolling called - existing timer: \(timer != nil)")
+        debugLog("startPolling called - existing task: \(pollingTask != nil)")
         
-        // Ensure any existing timer is stopped first
-        if timer != nil {
-            debugLog("WARNING: Timer already exists, invalidating first")
-            timer?.invalidate()
-            timer = nil
-        }
+        // Cancel any existing polling task
+        pollingTask?.cancel()
         
         preferences = UserPreferences.load()
         debugLog("Loaded preferences - updateInterval: \(preferences.updateInterval)s")
         
-        fetchData()
-        timer = Timer.scheduledTimer(withTimeInterval: preferences.updateInterval, repeats: true) { _ in
-            self.fetchData()
+        // Create a new polling task using Swift concurrency
+        pollingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self = self else { break }
+                
+                await self.fetchData()
+                
+                // Use Task.sleep for more precise timing
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(self.preferences.updateInterval * 1_000_000_000))
+                } catch {
+                    // Task was cancelled
+                    debugLog("Polling task cancelled during sleep")
+                    break
+                }
+            }
+            debugLog("Polling task ended")
         }
-        debugLog("Timer started with interval: \(preferences.updateInterval)s")
     }
     
     func stopPolling() {
-        debugLog("stopPolling called - timer exists: \(timer != nil), dataTask exists: \(currentDataTask != nil)")
-        timer?.invalidate()
-        timer = nil
-        currentDataTask?.cancel()
-        currentDataTask = nil
+        debugLog("stopPolling called - task exists: \(pollingTask != nil)")
+        pollingTask?.cancel()
+        pollingTask = nil
         debugLog("Polling stopped")
     }
     
-    func fetchData() {
+    @MainActor
+    func fetchData() async {
         // Skip fetching if system is sleeping
         guard !isSystemSleeping else {
             debugLog("fetchData skipped - system is sleeping")
@@ -59,13 +69,6 @@ class EVCCAPIClient: ObservableObject {
         
         debugLog("fetchData called")
         
-        // Cancel any existing request
-        if currentDataTask != nil {
-            debugLog("Cancelling existing request")
-            currentDataTask?.cancel()
-            currentDataTask = nil
-        }
-        
         let endpoint = getEffectiveEndpoint()
         debugLog("Effective endpoint: \(endpoint.isEmpty ? "[empty]" : endpoint)")
         
@@ -73,7 +76,7 @@ class EVCCAPIClient: ObservableObject {
             // No endpoint available, try auto-discovery
             if autoDiscoveredEndpoint == nil {
                 debugLog("No endpoint configured, starting auto-discovery")
-                isLoading = true  // Set loading state for discovery
+                isLoading = true
                 error = nil
                 startAutoDiscovery()
             } else {
@@ -86,53 +89,35 @@ class EVCCAPIClient: ObservableObject {
         error = nil
         
         // Trigger updateDisplay to switch from discovery to connecting animation
-        DispatchQueue.main.async {
-            NotificationCenter.default.post(name: Notification.Name("APIStateChanged"), object: nil)
-        }
+        NotificationCenter.default.post(name: Notification.Name("APIStateChanged"), object: nil)
         
-        // Configure request with timeout
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 15.0
-        
-        currentDataTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                
-                // Clear the task reference
-                self.currentDataTask = nil
-                self.isLoading = false
-                
-                if let error = error {
-                    // Don't log cancellation as an error
-                    if (error as NSError).code == NSURLErrorCancelled {
-                        debugLog("Network request was cancelled")
-                    } else {
-                        debugLog("Network error: \(error.localizedDescription)", level: .error)
-                        self.error = error
-                    }
-                    return
-                }
-                
-                guard let data = data else {
-                    debugLog("No data received from API", level: .error)
-                    return
-                }
-                
-                debugLog("Received data: \(data.count) bytes")
-                
-                do {
-                    let state = try JSONDecoder().decode(EVCCState.self, from: data)
-                    self.evccState = state
-                    self.error = nil  // Clear any previous errors
-                    debugLog("Successfully decoded EVCC state")
-                } catch {
-                    debugLog("Decoding error: \(error.localizedDescription)", level: .error)
-                    self.error = error
-                }
+        do {
+            // Configure request with timeout
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 15.0
+            
+            debugLog("Network request started")
+            let (data, _) = try await URLSession.shared.data(for: request)
+            
+            debugLog("Received data: \(data.count) bytes")
+            
+            let state = try JSONDecoder().decode(EVCCState.self, from: data)
+            self.evccState = state
+            self.error = nil
+            debugLog("Successfully decoded EVCC state")
+            
+        } catch {
+            if error is CancellationError {
+                debugLog("Network request was cancelled")
+            } else if let urlError = error as? URLError, urlError.code == .cancelled {
+                debugLog("Network request was cancelled")
+            } else {
+                debugLog("Network error: \(error.localizedDescription)", level: .error)
+                self.error = error
             }
         }
-        currentDataTask?.resume()
-        debugLog("Network request started")
+        
+        isLoading = false
     }
     
     private func getEffectiveEndpoint() -> String {
@@ -145,29 +130,32 @@ class EVCCAPIClient: ObservableObject {
     private func startAutoDiscovery() {
         discovery.startDiscovery()
         
-        // Monitor discovery results
-        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
-            guard let self = self else {
-                timer.invalidate()
-                return
-            }
-            
-            if !self.discovery.discoveredHosts.isEmpty {
-                let host = self.discovery.discoveredHosts.first!
-                self.autoDiscoveredEndpoint = "http://\(host.hostname):\(host.port)/api/state"
-                self.hasDiscoveredEndpoint = true
-                timer.invalidate()
-                self.discovery.stopDiscovery()
+        // Use Combine timer for discovery monitoring
+        Timer.publish(every: 1.0, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in
+                guard let self = self else { return }
                 
-                self.fetchData()
-            } else if !self.discovery.isSearching {
-                // Discovery finished with no results
-                timer.invalidate()
-                self.error = NSError(domain: "EVCCDiscovery", code: 404, userInfo: [
-                    NSLocalizedDescriptionKey: "No EVCC instances found. Please configure manually."
-                ])
+                if let host = self.discovery.discoveredHosts.first {
+                    self.autoDiscoveredEndpoint = "http://\(host.hostname):\(host.port)/api/state"
+                    self.hasDiscoveredEndpoint = true
+                    self.discovery.stopDiscovery()
+                    
+                    // Cancel this timer subscription
+                    self.cancellables.removeAll()
+                    
+                    Task {
+                        await self.fetchData()
+                    }
+                } else if !self.discovery.isSearching {
+                    // Discovery finished with no results
+                    self.cancellables.removeAll()
+                    self.error = NSError(domain: "EVCCDiscovery", code: 404, userInfo: [
+                        NSLocalizedDescriptionKey: "No EVCC instances found. Please configure manually."
+                    ])
+                }
             }
-        }
+            .store(in: &cancellables)
     }
     
     private func setupSleepWakeHandlers() {
@@ -199,20 +187,22 @@ class EVCCAPIClient: ObservableObject {
     @objc private func systemDidWake() {
         debugLog("System did wake notification received")
         isSystemSleeping = false
+        
         // Delay resuming to allow network to reconnect
         debugLog("Scheduling polling restart in 2 seconds")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            guard let self = self else {
-                debugLog("Self deallocated, skipping restart", level: .error)
-                return
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000) // 2 seconds
+            if !isSystemSleeping {
+                debugLog("Restarting polling after wake")
+                startPolling()
             }
-            debugLog("Restarting polling after wake")
-            self.startPolling()
         }
     }
     
     deinit {
         debugLog("EVCCAPIClient deinit")
+        pollingTask?.cancel()
+        cancellables.removeAll()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 }

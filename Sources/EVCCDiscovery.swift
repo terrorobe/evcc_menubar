@@ -18,7 +18,6 @@ class EVCCDiscovery: NSObject, ObservableObject {
         serviceBrowser?.delegate = self
         serviceBrowser?.searchForServices(ofType: "_http._tcp", inDomain: "local")
         
-        
         // Stop discovery after 10 seconds
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             self?.stopDiscovery()
@@ -67,7 +66,7 @@ extension EVCCDiscovery: NetServiceBrowserDelegate {
         addDebugMessage("Service removed: \(service.name)")
     }
     
-    func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String : NSNumber]) {
+    func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
         addDebugMessage("Browser error: \(errorDict)")
         isSearching = false
     }
@@ -91,7 +90,7 @@ extension EVCCDiscovery: NetServiceDelegate {
         }
     }
     
-    func netService(_ sender: NetService, didNotResolve errorDict: [String : NSNumber]) {
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
         addDebugMessage("Failed to resolve \(sender.name): \(errorDict)")
         
         sender.stop()
