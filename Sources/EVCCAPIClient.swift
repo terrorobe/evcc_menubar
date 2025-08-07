@@ -16,6 +16,7 @@ class EVCCAPIClient: ObservableObject {
     
     private var pollingTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
+    private var isFetching = false
     
     init() {
         debugLog("EVCCAPIClient init")
@@ -67,7 +68,14 @@ class EVCCAPIClient: ObservableObject {
             return
         }
         
+        // Skip if already fetching to prevent overlapping requests
+        guard !isFetching else {
+            debugLog("fetchData skipped - already fetching")
+            return
+        }
+        
         debugLog("fetchData called")
+        isFetching = true
         
         let endpoint = getEffectiveEndpoint()
         debugLog("Effective endpoint: \(endpoint.isEmpty ? "[empty]" : endpoint)")
@@ -82,6 +90,7 @@ class EVCCAPIClient: ObservableObject {
             } else {
                 debugLog("No valid endpoint and auto-discovery already attempted")
             }
+            isFetching = false
             return
         }
         
@@ -118,6 +127,7 @@ class EVCCAPIClient: ObservableObject {
         }
         
         isLoading = false
+        isFetching = false
     }
     
     private func getEffectiveEndpoint() -> String {
